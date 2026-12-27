@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import cast
 
@@ -21,7 +22,9 @@ def test_env_report_help_renders() -> None:
     result = runner.invoke(app, ["env", "report", "--help"])
 
     assert result.exit_code == 0
-    assert "--out" in result.stdout
+    # Rich may style the two dashes separately on GitHub Actions.
+    visible_help = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout)
+    assert "--out" in visible_help
 
 
 def test_data_command_rejects_missing_config_file(tmp_path: Path) -> None:
