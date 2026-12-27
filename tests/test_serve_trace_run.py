@@ -6,6 +6,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import pytest
+
 from aiinfra_e2e.config import ServeConfig, load_yaml
 from aiinfra_e2e.serve.trace_run import probe_models, render_effective_serve_config, scrape_metrics
 
@@ -113,7 +115,8 @@ def test_scrape_metrics_writes_prometheus_text(tmp_path: Path) -> None:
     assert output_path.read_text(encoding="utf-8") == expected_text
 
 
-def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tmp_path):
+@pytest.mark.parametrize("poll", ["missing", "failed", "recorded"])
+def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tmp_path, poll):
     """Exercise Bash, file writes and signal handling with no GPU or network service."""
     import shutil
     import subprocess
@@ -127,6 +130,15 @@ def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tm
     # Explicit PATH excludes all GPU tools, including a host's nvidia-smi.
     for name in ("cat", "dirname", "mkdir", "mktemp", "rm", "tee"):
         (tools / name).symlink_to(shutil.which(name))
+    if poll != "missing":
+        for name in ("date", "sleep"):
+            (tools / name).symlink_to(shutil.which(name))
+        fake = tools / "nvidia-smi"
+        sample = (
+            "echo '0,Fixture,20,24,8000,30'" if poll == "recorded" else "echo broken >&2; exit 1"
+        )
+        fake.write_text(f"#!/bin/sh\n{sample}\n")
+        fake.chmod(0o755)
     source = tmp_path / "serve.yaml"
     source.write_text(
         "model_id: test-only\nhost: 127.0.0.1\nstartup_timeout_seconds: 5\n", encoding="utf-8"
@@ -224,3 +236,17 @@ def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tm
     assert "synthetic-credential" not in snapshot
     assert "fixture-private-text" not in snapshot
     assert not list(tmp_path.glob("aiinfra-e2e-serve-trace.*"))
+    summary = (output / "summary.txt").read_text()
+    gpu_log = output / "gpu.csv"
+    if poll == "recorded":
+        assert "gpu_polling=recorded" in summary
+        assert f"gpu_log={gpu_log}" in summary
+        assert "0,Fixture,20,24,8000,30" in gpu_log.read_text()
+    else:
+        assert "gpu_log=" not in summary
+        if poll == "missing":
+            assert "gpu_polling=skipped (nvidia-smi not found)" in summary
+            assert not gpu_log.exists()
+        else:
+            assert "gpu_polling=no samples" in summary
+            assert "broken" not in gpu_log.read_text()

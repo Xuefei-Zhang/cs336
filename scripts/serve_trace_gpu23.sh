@@ -96,10 +96,10 @@ if command -v nvidia-smi >/dev/null 2>&1; then
           done
       sleep 1
     done
-  ) > "$GPU_LOG_PATH" 2>&1 &
+  ) > "$GPU_LOG_PATH" &
   GPU_POLL_PID=$!
 else
-  printf 'nvidia-smi not found; skipping GPU polling.\n' | tee -a "$TRACE_SUMMARY_PATH"
+  printf 'nvidia-smi not found; skipping GPU polling.\n'
 fi
 
 printf '==> Starting serve wrapper\n'
@@ -173,7 +173,6 @@ cat > "$TRACE_SUMMARY_PATH" <<EOF
 trace_run_dir=$TRACE_RUN_DIR
 effective_serve_config=$EFFECTIVE_SERVE_CONFIG
 serve_log=$SERVE_LOG_PATH
-gpu_log=$GPU_LOG_PATH
 health_json=$HEALTH_PATH
 models_json=$MODELS_PATH
 metrics_prom=$METRICS_PATH
@@ -181,5 +180,14 @@ smoke_chat_json=$SMOKE_CHAT_PATH
 enable_nsys=$ENABLE_NSYS
 keep_serve_running=$KEEP_SERVE_RUNNING
 EOF
+
+# Never advertise a prior run's CSV, an empty header or a missing file.
+if [[ -z "$GPU_POLL_PID" ]]; then
+  printf 'gpu_polling=skipped (nvidia-smi not found)\n' >> "$TRACE_SUMMARY_PATH"
+elif [[ -f "$GPU_LOG_PATH" ]] && { read -r _ && read -r _; } < "$GPU_LOG_PATH"; then
+  printf 'gpu_polling=recorded\ngpu_log=%s\n' "$GPU_LOG_PATH" >> "$TRACE_SUMMARY_PATH"
+else
+  printf 'gpu_polling=no samples\n' >> "$TRACE_SUMMARY_PATH"
+fi
 
 printf 'Trace bundle written to %s\n' "$TRACE_RUN_DIR"

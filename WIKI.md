@@ -120,13 +120,13 @@ make serve SERVE_CONFIG=configs/serve/vllm_openai_lora.yaml
 make loadtest LOADTEST_HOST=http://127.0.0.1:8000 LOADTEST_USERS=1 LOADTEST_RUN_TIME=10s
 ```
 
-单独执行 `make loadtest` 时，缺少 Locust 或未设置目标地址都会明确跳过。参数可用 `LOADTEST_SPAWN_RATE`、`LOADTEST_MODEL`、`LOADTEST_PROMPT`、`LOADTEST_MAX_TOKENS` 覆盖。报告默认在 `artifacts/runs/serve-loadtest/`，也可单独指定 `LOADTEST_HTML_REPORT` 和 `LOADTEST_JSON_REPORT`。子进程执行失败或报告缺失时会返回错误。
+单独执行 `make loadtest` 时，缺少 Locust 或未设置目标地址都会明确跳过。参数可用 `LOADTEST_SPAWN_RATE`、`LOADTEST_MODEL`、`LOADTEST_PROMPT`、`LOADTEST_MAX_TOKENS` 覆盖。报告默认在 `artifacts/runs/serve-loadtest/`，也可单独指定 `LOADTEST_HTML_REPORT` 和 `LOADTEST_JSON_REPORT`。HTML 和 JSON 要使用不同的文件名，避免上传 MLflow 时重名。每次压测先在目标目录下单独写临时文件，确认两个文件均非空、JSON 为对象，再上传和替换目标文件。若子进程失败或产出不完整，旧报告保留，不会当成本轮结果。跟踪服务出错时保留本轮完整报告，并返回错误。多个任务需同时保留本地结果时，请各自指定不同的路径。
 
 ### 观测与追踪
 
 `make obs-up` 和 `make obs-down` 管理 Docker Compose 中的 MLflow、Prometheus 和 Grafana。默认端口依次为 5000、9090 和 3000，包装器指标端口为 9100。启动观测栈不会把既有本地 `mlruns/` 自动同步到服务端。需要集中跟踪时在相应的运行配置中显式指定跟踪 URI。
 
-`scripts/serve_trace_gpu23.sh` 默认使用 GPU 2、3 和主机特定的 Qwen3.5 本地权重配置。执行前核对 `SOURCE_SERVE_CONFIG`、设备和模型路径。`ENABLE_NSYS=1` 额外要求 NVIDIA Nsight Systems。追踪目录在 `artifacts/trace/<run-id>/`，包含生效配置、包装器日志、健康检查、模型列表、请求结果、指标和经过筛选的环境信息。有 `nvidia-smi` 时还会采集 `gpu.csv`。分享追踪目录前应检查日志和请求内容。
+`scripts/serve_trace_gpu23.sh` 默认使用 GPU 2、3 和主机特定的 Qwen3.5 本地权重配置。执行前核对 `SOURCE_SERVE_CONFIG`、设备和模型路径。`ENABLE_NSYS=1` 额外要求 NVIDIA Nsight Systems。追踪目录在 `artifacts/trace/<run-id>/`，包含生效配置、包装器日志、健康检查、模型列表、请求结果、指标和经过筛选的环境信息。在 `summary.txt` 中核对 `gpu_polling`。工具缺失时会说明跳过原因，没有数据时显示 `no samples`，只有采到样本才列出 `gpu.csv` 路径。分享追踪目录前应检查日志和请求内容。
 
 ## 4. 验证与排错
 
@@ -157,7 +157,7 @@ CPU 测试使用本地跟踪存储。压测和追踪测试使用隔离夹具，�
 
 | 场景 | 观察结果 |
 | --- | --- |
-| Python 3.11、CPU 版 PyTorch 2.16.0 | 使用与 CI 一致的安装入口，包依赖检查与 Ruff 通过。100 项测试通过，真实 vLLM 测试跳过 |
-| Python 3.12 | Ruff 通过，同样是 100 项通过、1 项跳过 |
+| Python 3.11、CPU 版 PyTorch 2.16.0 | 使用与 CI 一致的安装入口，包依赖检查与 Ruff 通过。108 项测试通过，真实 vLLM 测试跳过 |
+| Python 3.12 | Ruff 通过，同样是 108 项通过、1 项跳过 |
 | 离线训练和复载 | 两个环境均得到第 1 步检查点，适配器的 LoRA B 矩阵有 1,152 个非零元素。两次复载后，生成结果都未通过两条质量约束 |
-| 临时回环接口 | 用 Locust 2.48.0 发送 3 次合成请求。核对模型名、含中文的提示、生成上限、HTML 与 JSON 文件、MLflow 附件。这个结果只验证参数和报告传递，不能代表推理吞吐量 |
+| 临时回环接口 | 用 Locust 2.48.0 复验时发送 4 次合成请求。核对模型名、含中文的提示、生成上限、HTML 与 JSON 文件、MLflow 附件。这个结果只验证参数和报告传递，不能代表推理吞吐量 |

@@ -5,7 +5,6 @@ from pathlib import Path
 import pytest
 import torch
 from datasets import Dataset
-from mlflow.tracking import MlflowClient
 from typer.testing import CliRunner
 
 from aiinfra_e2e.cli import app
@@ -199,6 +198,7 @@ def test_prepare_train_split_truncates_pretokenized_examples_in_cpu_smoke_mode(m
 def test_train_sft_cpu_smoke_writes_run_outputs_and_mlflow_artifacts(
     tmp_path: Path,
     monkeypatch,
+    read_mlflow_run,
 ) -> None:
     monkeypatch.setenv("AIINFRA_E2E_CPU_SMOKE", "1")
 
@@ -305,13 +305,7 @@ def test_train_sft_cpu_smoke_writes_run_outputs_and_mlflow_artifacts(
     assert manifest["seed"] == 13
     assert manifest["model_id"] == "hf-internal-testing/tiny-random-gpt2"
 
-    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
-    client = MlflowClient(tracking_uri=str(tracking_dir))
-    experiment = client.get_experiment_by_name("cpu-smoke-tests")
-    assert experiment is not None
-    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
-    assert len(runs) == 1
-    run = runs[0]
+    client, run = read_mlflow_run(tracking_dir, "cpu-smoke-tests")
     assert "final_loss" in run.data.metrics
 
     artifact_paths = {artifact.path for artifact in client.list_artifacts(run.info.run_id)}

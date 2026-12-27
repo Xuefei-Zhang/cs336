@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import mlflow
 
@@ -53,7 +56,11 @@ def build_chat_completions_payload(config: LoadTestConfig) -> dict[str, object]:
 
 
 def log_loadtest_reports(
-    *, config: LoadTestConfig, artifacts: LoadTestArtifacts, target_host: str | None = None
+    *,
+    config: LoadTestConfig,
+    artifacts: LoadTestArtifacts,
+    target_host: str | None = None,
+    sources: tuple[Path, Path] | None = None,
 ) -> None:
     with start_mlflow_run(
         tracking_uri=config.obs.tracking_uri,
@@ -71,10 +78,9 @@ def log_loadtest_reports(
                 "run_time": config.run_time,
             }
         )
-        if artifacts.html_report_path.exists():
-            mlflow.log_artifact(str(artifacts.html_report_path))
-        if artifacts.json_report_path.exists():
-            mlflow.log_artifact(str(artifacts.json_report_path))
+        for source in sources or (artifacts.html_report_path, artifacts.json_report_path):
+            if source.is_file():
+                mlflow.log_artifact(str(source))
 
 
 def run_loadtest(
@@ -102,7 +108,11 @@ def run_loadtest(
         json_report_path=Path(options.get("LOADTEST_JSON_REPORT") or defaults.json_report_path),
     )
     reports = (artifacts.html_report_path, artifacts.json_report_path)
+    if reports[0].name == reports[1].name:
+        raise ValueError("HTML and JSON reports must have distinct filenames in MLflow")
     for report in reports:
+        if report.is_dir():
+            raise IsADirectoryError(report)
         report.parent.mkdir(parents=True, exist_ok=True)
 
     command = [
@@ -126,14 +136,35 @@ def run_loadtest(
         effective.prompt,
         "--max-tokens",
         str(effective.max_tokens),
-        "--html",
-        str(artifacts.html_report_path),
-        "--json-report",
-        str(artifacts.json_report_path),
     ]
-    subprocess.run(command, check=True)
-    for report in reports:
-        if not report.is_file():
-            raise FileNotFoundError(f"Locust did not write the expected report: {report}")
-    log_loadtest_reports(config=effective, artifacts=artifacts, target_host=target_host)
+
+    # A run name may be reused. Isolate both outputs so a missing report
+    # cannot silently reuse a previous result, even on concurrent runs.
+    with ExitStack() as stack:
+
+        def stage(path: Path) -> Path:
+            directory = stack.enter_context(TemporaryDirectory(prefix=".locust-", dir=path.parent))
+            return Path(directory) / path.name
+
+        html, summary = (stage(path) for path in reports)
+        command.extend(["--html", str(html), "--json-report", str(summary)])
+        subprocess.run(command, check=True)
+        for source in (html, summary):
+            if not source.is_file():
+                raise FileNotFoundError(f"Locust did not write the expected report: {source}")
+            if not source.stat().st_size:
+                raise ValueError(f"Locust wrote an empty report: {source}")
+        if not isinstance(json.loads(summary.read_text(encoding="utf-8")), dict):
+            raise TypeError("Locust summary must be a JSON object")
+        try:
+            log_loadtest_reports(
+                config=effective,
+                artifacts=artifacts,
+                target_host=target_host,
+                sources=(html, summary),
+            )
+        finally:
+            # Retain this run locally even when the tracking service is down.
+            html.replace(artifacts.html_report_path)
+            summary.replace(artifacts.json_report_path)
     return artifacts

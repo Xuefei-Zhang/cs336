@@ -1,8 +1,6 @@
 import json
 from pathlib import Path
 
-from mlflow.tracking import MlflowClient
-
 from aiinfra_e2e.config import EvalConfig, GoldenPromptConfig, load_yaml
 from aiinfra_e2e.eval.golden import validate_golden_case
 from aiinfra_e2e.eval.offline import run_offline_eval
@@ -26,7 +24,7 @@ def test_validate_golden_case_reports_failed_constraints() -> None:
 
 
 def test_run_offline_eval_writes_report_and_logs_mlflow_artifact(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, read_mlflow_run
 ) -> None:
     tracking_dir = tmp_path / "mlruns"
 
@@ -80,17 +78,11 @@ def test_run_offline_eval_writes_report_and_logs_mlflow_artifact(
     assert payload["golden_summary"]["failed"] == 1
     assert payload["golden_results"][1]["failed_constraints"] == ["max_repetition_ratio"]
 
-    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
-    client = MlflowClient(tracking_uri=str(tracking_dir))
-    experiment = client.get_experiment_by_name("offline-eval-test")
-    assert experiment is not None
-    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
-    assert len(runs) == 1
-    assert runs[0].data.params["generator.kind"] == "unit-test"
+    _, run = read_mlflow_run(tracking_dir, "offline-eval-test")
+    assert run.data.params["generator.kind"] == "unit-test"
 
-    run_id = runs[0].to_dictionary()["info"]["run_id"]
     artifact_dir = (
-        tracking_dir / experiment.experiment_id / run_id / "artifacts" / "eval_report.json"
+        tracking_dir / run.info.experiment_id / run.info.run_id / "artifacts" / "eval_report.json"
     )
     assert artifact_dir.exists()
 

@@ -1,7 +1,5 @@
 from pathlib import Path
 
-from mlflow.tracking import MlflowClient
-
 from aiinfra_e2e.config import LoadTestConfig, load_yaml
 from aiinfra_e2e.loadtest import (
     build_chat_completions_payload,
@@ -61,7 +59,7 @@ def test_serve_config_base_url_normalizes_wildcard_bind_hosts() -> None:
 
 
 def test_report_paths_live_under_run_dir_and_are_logged_to_mlflow(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, read_mlflow_run
 ) -> None:
     config = LoadTestConfig.model_validate(
         {
@@ -93,11 +91,7 @@ def test_report_paths_live_under_run_dir_and_are_logged_to_mlflow(
     assert artifacts.json_report_path == artifacts.run_dir / "locust_report.json"
     assert artifacts.html_report_path.exists()
     assert artifacts.json_report_path.exists()
-    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
-    client = MlflowClient(tracking_uri=config.obs.tracking_uri)
-    experiment = client.get_experiment_by_name("loadtest")
-    assert experiment is not None
-    (run,) = client.search_runs(experiment_ids=[experiment.experiment_id])
+    client, run = read_mlflow_run(config.obs.tracking_uri, "loadtest")
     assert run.info.run_name == artifacts.run_id
     assert run.info.status == "FINISHED"
     assert run.data.params == {

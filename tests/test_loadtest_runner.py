@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from mlflow.tracking import MlflowClient
 
 from aiinfra_e2e.config import LoadTestConfig, ObsConfig, ServeConfig
 from aiinfra_e2e.loadtest import run_loadtest
@@ -23,7 +22,9 @@ def _config(tmp_path: Path) -> LoadTestConfig:
     )
 
 
-def test_loadtest_logs_the_effective_command_and_both_override_paths(tmp_path, monkeypatch):
+def test_loadtest_logs_the_effective_command_and_both_override_paths(
+    tmp_path, monkeypatch, read_mlflow_run
+):
     config = _config(tmp_path)
     locustfile = ROOT / "scripts/loadtest_locust.py"
     html = tmp_path / "reports A" / "run.html"
@@ -44,11 +45,19 @@ def test_loadtest_logs_the_effective_command_and_both_override_paths(tmp_path, m
     def record_invocation(command, *, check):
         assert check
         commands.append(command)
-        html.write_text("<html></html>", encoding="utf-8")
-        summary.write_text("{}", encoding="utf-8")
+        Path(command[command.index("--html") + 1]).write_text("<html></html>")
+        Path(command[command.index("--json-report") + 1]).write_text("{}")
 
     monkeypatch.setattr("aiinfra_e2e.loadtest.subprocess", SimpleNamespace(run=record_invocation))
     artifacts = run_loadtest(config, locustfile=locustfile, overrides=overrides)
+    (command,) = commands
+    html_temp, summary_temp = Path(command[-3]), Path(command[-1])
+    for staged, final in ((html_temp, html), (summary_temp, summary)):
+        assert staged.name == final.name
+        assert staged.parent.parent == final.parent
+        assert list(final.parent.iterdir()) == [final]
+    assert html.read_text() == "<html></html>"
+    assert summary.read_text() == "{}"
     assert commands == [
         [
             sys.executable,
@@ -72,20 +81,16 @@ def test_loadtest_logs_the_effective_command_and_both_override_paths(tmp_path, m
             "--max-tokens",
             "7",
             "--html",
-            str(html),
+            str(html_temp),
             "--json-report",
-            str(summary),
+            str(summary_temp),
         ]
     ]
     assert config.users == 1
     assert artifacts.html_report_path == html
     assert artifacts.json_report_path == summary
 
-    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
-    client = MlflowClient(tracking_uri=config.obs.tracking_uri)
-    experiment = client.get_experiment_by_name("benchmark")
-    assert experiment is not None
-    (run,) = client.search_runs(experiment_ids=[experiment.experiment_id])
+    client, run = read_mlflow_run(config.obs.tracking_uri, "benchmark")
     assert run.data.params["target_host"] == overrides["LOADTEST_HOST"]
     assert run.data.params["users"] == "5"
     assert run.data.params["spawn_rate"] == "2.5"
@@ -176,3 +181,74 @@ def test_missing_reports_are_not_logged_as_a_successful_benchmark(tmp_path, monk
     with pytest.raises(FileNotFoundError, match="locust_report.html"):
         run_loadtest(config, locustfile=ROOT / "scripts/loadtest_locust.py")
     assert not Path(config.obs.tracking_uri).exists()
+
+
+@pytest.mark.parametrize(
+    ("new_json", "error"),
+    [
+        (None, FileNotFoundError),
+        ("", ValueError),
+        ("{bad json", json.JSONDecodeError),
+        ("[]", TypeError),
+    ],
+)
+def test_repeat_loadtest_cannot_reuse_or_overwrite_previous_reports(
+    tmp_path, monkeypatch, new_json, error
+):
+    config = _config(tmp_path)
+    directory = Path(config.output_dir) / "loadtest-1u"
+    directory.mkdir(parents=True)
+    html, summary = directory / "locust_report.html", directory / "locust_report.json"
+    html.write_text("<p>previous</p>")
+    summary.write_text('{"requests": 89}')
+
+    def partial_reports(command, *, check):
+        Path(command[command.index("--html") + 1]).write_text("<p>new</p>")
+        if new_json is not None:
+            Path(command[command.index("--json-report") + 1]).write_text(new_json)
+
+    monkeypatch.setattr("aiinfra_e2e.loadtest.subprocess", SimpleNamespace(run=partial_reports))
+    with pytest.raises(error):
+        run_loadtest(config, locustfile=ROOT / "scripts/loadtest_locust.py")
+    assert html.read_text() == "<p>previous</p>"
+    assert summary.read_text() == '{"requests": 89}'
+    assert set(directory.iterdir()) == {html, summary}
+    assert not Path(config.obs.tracking_uri).exists()
+
+
+def test_reports_survive_a_tracking_error(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    directory = Path(config.output_dir) / "loadtest-1u"
+    directory.mkdir(parents=True)
+    (directory / "locust_report.html").write_text("old")
+    (directory / "locust_report.json").write_text("{}")
+
+    def complete(command, *, check):
+        Path(command[command.index("--html") + 1]).write_text("<p>new</p>")
+        Path(command[command.index("--json-report") + 1]).write_text('{"requests": 2}')
+
+    def offline(**kwargs):
+        raise ConnectionError("offline")
+
+    monkeypatch.setattr("aiinfra_e2e.loadtest.subprocess", SimpleNamespace(run=complete))
+    monkeypatch.setattr("aiinfra_e2e.loadtest.log_loadtest_reports", offline)
+    with pytest.raises(ConnectionError, match="offline"):
+        run_loadtest(config, locustfile=ROOT / "scripts/loadtest_locust.py")
+    assert (directory / "locust_report.html").read_text() == "<p>new</p>"
+    assert (directory / "locust_report.json").read_text() == '{"requests": 2}'
+
+
+def test_reject_colliding_artifact_filenames(tmp_path, monkeypatch):
+    def should_not_start(*args, **kwargs):
+        pytest.fail("invalid report destinations must fail before a load test")
+
+    monkeypatch.setattr("aiinfra_e2e.loadtest.subprocess", SimpleNamespace(run=should_not_start))
+    with pytest.raises(ValueError, match="distinct filenames"):
+        run_loadtest(
+            _config(tmp_path),
+            locustfile=ROOT / "scripts/loadtest_locust.py",
+            overrides={
+                "LOADTEST_HTML_REPORT": str(tmp_path / "report"),
+                "LOADTEST_JSON_REPORT": str(tmp_path / "json/report"),
+            },
+        )
