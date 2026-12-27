@@ -1,11 +1,11 @@
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
-from datasets import Dataset
-import mlflow
-from mlflow.tracking import MlflowClient
+import pytest
 import torch
+from datasets import Dataset
+from mlflow.tracking import MlflowClient
 from typer.testing import CliRunner
 
 from aiinfra_e2e.cli import app
@@ -210,18 +210,13 @@ def test_train_sft_cpu_smoke_writes_run_outputs_and_mlflow_artifacts(
 
     _write_yaml(
         data_config_path,
-        "\n".join(
-            [
-                "dataset_id: unit-test-dataset",
-                "split: train",
-                "train_ratio: 0.8",
-                "val_ratio: 0.1",
-                "split_key_fields:",
-                "  - instruction",
-                "  - output",
-                "",
-            ]
-        ),
+        "dataset_id: unit-test-dataset\n"
+        "split: train\n"
+        "train_ratio: 0.8\n"
+        "val_ratio: 0.1\n"
+        "split_key_fields:\n"
+        "  - instruction\n"
+        "  - output\n",
     )
     _write_yaml(
         train_config_path,
@@ -310,7 +305,7 @@ def test_train_sft_cpu_smoke_writes_run_outputs_and_mlflow_artifacts(
     assert manifest["seed"] == 13
     assert manifest["model_id"] == "hf-internal-testing/tiny-random-gpt2"
 
-    mlflow.set_tracking_uri(str(tracking_dir))
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
     client = MlflowClient(tracking_uri=str(tracking_dir))
     experiment = client.get_experiment_by_name("cpu-smoke-tests")
     assert experiment is not None
@@ -322,3 +317,36 @@ def test_train_sft_cpu_smoke_writes_run_outputs_and_mlflow_artifacts(
     artifact_paths = {artifact.path for artifact in client.list_artifacts(run.info.run_id)}
     assert "manifest.json" in artifact_paths
     assert "train.yaml" in artifact_paths
+
+
+def test_explicit_smoke_uses_local_model_and_cpu_args_even_on_gpu_host(tmp_path, monkeypatch):
+    monkeypatch.setenv("AIINFRA_E2E_CPU_SMOKE", "1")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    monkeypatch.setattr(sft_module, "SFTTrainer", object)
+    monkeypatch.setattr(sft_module, "SFTConfig", _DummyTrainingArgs)
+    config = sft_module.TrainConfig(model_id=str(tmp_path))
+    assert sft_module._resolve_model_id(config) == str(tmp_path)
+    args = sft_module._build_training_args(config, tmp_path / "run", dataset_text_field="text")
+    assert args.use_cpu
+    assert not args.bf16
+    assert not args.fp16
+    assert not sft_module._should_enable_qlora()
+
+
+def test_normal_cuda_selection_preserves_requested_hub_model(monkeypatch):
+    monkeypatch.delenv("AIINFRA_E2E_CPU_SMOKE", raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    config = sft_module.TrainConfig(model_id="Qwen/Qwen2.5-7B-Instruct")
+    assert sft_module._resolve_model_id(config) == config.model_id
+    assert sft_module._should_enable_qlora()
+
+
+def test_empty_training_split_explains_how_to_fix_data_config():
+    with pytest.raises(ValueError, match="Training split is empty.*train_ratio"):
+        sft_module._prepare_train_split(
+            Dataset.from_list([{"instruction": "Say hi", "output": "hi"}]),
+            data_config=sft_module.DataConfig(dataset_id="tiny", train_ratio=0.0),
+            train_config=sft_module.TrainConfig(model_id="tiny"),
+            tokenizer=_FakeTokenizer(),
+        )

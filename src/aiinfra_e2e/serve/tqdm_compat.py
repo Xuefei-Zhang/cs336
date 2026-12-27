@@ -26,5 +26,5 @@ def ensure_vllm_tqdm_compat() -> None:
         kwargs.pop("disable", None)
         current_init(self, *args, **kwargs)
 
-    setattr(_compat_init, "_aiinfra_e2e_vllm_tqdm_compat", True)
+    cast(Any, _compat_init)._aiinfra_e2e_vllm_tqdm_compat = True
     DisabledTqdm.__init__ = cast(Callable[..., None], _compat_init)

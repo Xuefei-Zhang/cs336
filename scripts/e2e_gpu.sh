@@ -76,75 +76,28 @@ fi
 printf '==> Preparing effective serve/loadtest configs\n'
 "$PYTHON_BIN" - <<'PY'
 import os
-import socket
 from pathlib import Path
 
 import yaml
 
-from aiinfra_e2e.config import LoadTestConfig, ServeConfig, load_yaml
-
-
-def _port_is_in_use(host: str, port: int) -> bool:
-    probe_host = host
-    if probe_host in {"0.0.0.0", "::", ""}:
-        probe_host = "127.0.0.1"
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            sock.bind((probe_host, port))
-        except OSError:
-            return True
-    return False
-
-
-def _pick_free_local_port(excluded: set[int]) -> int:
-    while True:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = int(sock.getsockname()[1])
-        if port not in excluded:
-            return port
-
-
-serve_config = load_yaml(os.environ["ORIGINAL_SERVE_CONFIG"], ServeConfig)
-loadtest_config = load_yaml(os.environ["ORIGINAL_LOADTEST_CONFIG"], LoadTestConfig)
-
-selected_serve_port = serve_config.port
-if _port_is_in_use(serve_config.host, serve_config.port):
-    selected_serve_port = _pick_free_local_port(set())
-    print(
-        f"Configured serve port {serve_config.port} is busy; using free localhost port {selected_serve_port}"
-    )
-else:
-    print(f"Configured serve port {serve_config.port} is available; using it")
-
-selected_metrics_port = serve_config.metrics_port
-if selected_metrics_port == selected_serve_port or _port_is_in_use(
-    serve_config.metrics_host, serve_config.metrics_port
-):
-    selected_metrics_port = _pick_free_local_port({selected_serve_port})
-    print(
-        f"Configured metrics port {serve_config.metrics_port} is unavailable; using free localhost port {selected_metrics_port}"
-    )
-else:
-    print(f"Configured metrics port {serve_config.metrics_port} is available; using it")
-
-serve_payload = serve_config.model_dump(mode="python")
-serve_payload["port"] = selected_serve_port
-serve_payload["metrics_port"] = selected_metrics_port
-
-loadtest_payload = loadtest_config.model_dump(mode="python")
-loadtest_payload["serve"]["port"] = selected_serve_port
+from aiinfra_e2e.config import LoadTestConfig, load_yaml
+from aiinfra_e2e.serve.trace_run import render_effective_serve_config
 
 serve_output_path = Path(os.environ["EFFECTIVE_SERVE_CONFIG"])
+serve_config = render_effective_serve_config(
+    os.environ["ORIGINAL_SERVE_CONFIG"], serve_output_path
+)
+loadtest_config = load_yaml(os.environ["ORIGINAL_LOADTEST_CONFIG"], LoadTestConfig)
+loadtest_config.serve.port = serve_config.port
 loadtest_output_path = Path(os.environ["EFFECTIVE_LOADTEST_CONFIG"])
-serve_output_path.write_text(yaml.safe_dump(serve_payload, sort_keys=False), encoding="utf-8")
-loadtest_output_path.write_text(yaml.safe_dump(loadtest_payload, sort_keys=False), encoding="utf-8")
+loadtest_output_path.write_text(
+    yaml.safe_dump(loadtest_config.model_dump(), sort_keys=False), encoding="utf-8"
+)
 
 print(f"Effective serve config: {serve_output_path}")
 print(f"Effective loadtest config: {loadtest_output_path}")
-print(f"Selected serve endpoint: http://127.0.0.1:{selected_serve_port}")
-print(f"Selected wrapper metrics endpoint: http://127.0.0.1:{selected_metrics_port}")
+print(f"Selected serve endpoint: {serve_config.base_url}")
+print(f"Selected wrapper metrics endpoint: http://{serve_config.metrics_host}:{serve_config.metrics_port}")
 PY
 
 printf '==> Hugging Face cache paths\n'
@@ -225,12 +178,13 @@ result = run_offline_eval(
     obs_tracking_uri=obs_config.tracking_uri,
     obs_experiment_name=obs_config.experiment_name,
     generator=lambda prompt: f"offline-eval::{prompt}",
+    generation_info={"kind": "prompt_echo"},
 )
 print(f"Offline eval report: {result.report_path}")
 PY
 
 printf '==> Serve\n'
-run_cli serve --config "$EFFECTIVE_SERVE_CONFIG" &
+"$PYTHON_BIN" -m aiinfra_e2e.cli serve --config "$EFFECTIVE_SERVE_CONFIG" &
 SERVE_PID=$!
 "$PYTHON_BIN" - <<'PY'
 import os
@@ -240,7 +194,7 @@ from aiinfra_e2e.config import ServeConfig, load_yaml
 from aiinfra_e2e.serve.vllm_server import openai_request
 
 config = load_yaml(os.environ["EFFECTIVE_SERVE_CONFIG"], ServeConfig)
-deadline = time.time() + 120
+deadline = time.time() + config.startup_timeout_seconds
 last_error = None
 while time.time() < deadline:
     try:
@@ -257,47 +211,15 @@ PY
 printf '==> Loadtest\n'
 "$PYTHON_BIN" - <<'PY'
 import os
-import subprocess
-import sys
+from pathlib import Path
 
 from aiinfra_e2e.config import LoadTestConfig, load_yaml
-from aiinfra_e2e.loadtest import log_loadtest_reports, resolve_loadtest_artifacts
+from aiinfra_e2e.loadtest import run_loadtest
 
 config = load_yaml(os.environ["EFFECTIVE_LOADTEST_CONFIG"], LoadTestConfig)
-artifacts = resolve_loadtest_artifacts(config)
-artifacts.run_dir.mkdir(parents=True, exist_ok=True)
-model_name = config.serve.served_model_name or config.serve.model_id
-if model_name is None:
-    raise ValueError("Load test config must define serve.served_model_name or serve.model_id")
-
-command = [
-    sys.executable,
-    "-m",
-    "locust",
-    "-f",
-    os.path.join(os.environ["REPO_ROOT"], "scripts", "loadtest_locust.py"),
-    "--headless",
-    "--host",
-    config.serve.base_url,
-    "-u",
-    str(config.users),
-    "-r",
-    str(config.spawn_rate),
-    "-t",
-    config.run_time,
-    "--model",
-    model_name,
-    "--prompt",
-    config.prompt,
-    "--max-tokens",
-    str(config.max_tokens),
-    "--html",
-    str(artifacts.html_report_path),
-    "--json-report",
-    str(artifacts.json_report_path),
-]
-subprocess.run(command, check=True)
-log_loadtest_reports(config=config, artifacts=artifacts)
+artifacts = run_loadtest(
+    config, locustfile=Path(os.environ["REPO_ROOT"]) / "scripts" / "loadtest_locust.py"
+)
 print(f"Loadtest reports: {artifacts.html_report_path}, {artifacts.json_report_path}")
 PY
 

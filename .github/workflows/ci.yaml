@@ -22,8 +22,8 @@ jobs:
           python-version: '3.11'
           cache: pip
 
-      - name: Install project
-        run: pip install -e .
+      - name: Install project with the CPU build of PyTorch
+        run: make PYTHON="$(command -v python)" setup-cpu
 
       - name: Lint
         run: ruff check .

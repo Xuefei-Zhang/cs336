@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-import json
 import importlib.util
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
-from pathlib import Path
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, cast
-from urllib import request, parse
+from urllib import parse, request
 from urllib.error import HTTPError, URLError
 
 from aiinfra_e2e.config import ServeConfig
@@ -103,7 +105,10 @@ def openai_request(
         return {}
     decoded = json.loads(raw)
     if not isinstance(decoded, Mapping):
-        raise ValueError(f"Expected JSON object from {path}, got {type(decoded).__name__}")
+        # Invalid response data follows the same retry path as a JSON decoding error.
+        raise ValueError(  # noqa: TRY004
+            f"Expected JSON object from {path}, got {type(decoded).__name__}"
+        )
     return cast(dict[str, Any], dict(decoded))
 
 
@@ -178,6 +183,11 @@ class ManagedVLLMServer:
 
 def run_vllm_server_from_config(config: ServeConfig) -> None:
     server = ManagedVLLMServer(config)
+    # Shell cleanup sends SIGTERM. Translate it to the same graceful shutdown as
+    # Ctrl-C so the owned vLLM subprocess is reaped by the wrapper's finally block.
+    previous = None
+    if threading.current_thread() is threading.main_thread():
+        previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         server.start()
         while True:
@@ -187,4 +197,6 @@ def run_vllm_server_from_config(config: ServeConfig) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        if previous is not None:
+            signal.signal(signal.SIGTERM, previous)
         server.stop()

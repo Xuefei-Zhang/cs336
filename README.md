@@ -4,9 +4,22 @@ Minimal scaffold for the AIInfra E2E LLM LoRA/QLoRA project.
 
 ## Setup
 
+Use Python 3.11 or newer and run these commands from the repository root.
+The CPU demo needs network access for package installation only.
+
 ```bash
-make setup
+python3 -m venv .venv
+make setup-cpu
+make smoke
 ```
+
+For the GPU demo, create a separate project environment on a CUDA host and run
+`make setup`. This installs the full `.[gpu]` extra including bitsandbytes, vLLM,
+Locust and MLflow. The base editable install (`python -m pip install -e .`)
+includes the training stack, the MLflow client with SQLite support and CPU tests.
+`make setup-cpu` installs PyTorch from the CPU wheel index first.
+
+See [WIKI.md](WIKI.md) for the Chinese walkthrough and troubleshooting guide.
 
 ## Lint
 
@@ -24,16 +37,22 @@ make test
 
 ### Prerequisites
 
-- Run `make setup` first so `aiinfra-e2e` and the Python dependencies are available.
-- `scripts/smoke_cpu.sh` is CPU-only and self-contained; it validates the checked-in configs, writes a temporary env report, runs a one-step CPU SFT smoke path, and writes an offline eval report.
+- Run the setup target for the intended environment first. When invoking scripts directly, set `PYTHON_BIN` to that environment’s interpreter or activate it.
+- `scripts/smoke_cpu.sh` is CPU-only and self-contained. It validates the checked-in configs, writes an environment report, trains a seeded local GPT-2 model with LoRA for one CPU step and reloads the adapter for offline evaluation. It downloads no model or dataset.
 - `scripts/e2e_gpu.sh` is for a GPU host with CUDA, an NVIDIA runtime, `vllm`, and `locust` available in the active Python environment.
 - The default GPU configs point at real Hugging Face assets. If you are using gated weights, export the required Hugging Face credentials first; if you want different paths, override the config env vars shown below instead of editing the script.
 
 ### CPU smoke demo
 
 ```bash
-bash scripts/smoke_cpu.sh
+PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/smoke_cpu.sh
 ```
+
+The default reports are `artifacts/env/env.json`,
+`artifacts/runs/cpu-smoke-script/train.log` and
+`artifacts/runs/offline-eval-smoke-script/eval_report.json`.
+The random model may fail the golden prompts. Success means the training,
+adapter reload, generation, scoring and MLflow logging completed.
 
 ### GPU end-to-end demo
 

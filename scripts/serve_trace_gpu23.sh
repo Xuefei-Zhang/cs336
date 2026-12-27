@@ -65,15 +65,16 @@ run_cli() {
 printf '==> Writing trace environment snapshot\n'
 export CUDA_DEVICE_ORDER CUDA_VISIBLE_DEVICES HF_HOME HF_HUB_CACHE HF_DATASETS_CACHE TRANSFORMERS_CACHE NO_PROXY no_proxy
 export SOURCE_SERVE_CONFIG EFFECTIVE_SERVE_CONFIG TRACE_RUN_DIR SERVE_PROMPT SERVE_MAX_TOKENS
-env | sort > "$ENV_LOG_PATH"
+export ENV_LOG_PATH HEALTH_PATH MODELS_PATH METRICS_PATH SMOKE_CHAT_PATH ENABLE_NSYS
 run_cli env report --out "$TRACE_RUN_DIR/env"
 
 printf '==> Rendering effective serve config\n'
 "$PYTHON_BIN" - <<'PY'
 import os
 
-from aiinfra_e2e.serve.trace_run import render_effective_serve_config
+from aiinfra_e2e.serve.trace_run import render_effective_serve_config, write_env_snapshot
 
+write_env_snapshot(os.environ["ENV_LOG_PATH"])
 config = render_effective_serve_config(
     os.environ["SOURCE_SERVE_CONFIG"],
     os.environ["EFFECTIVE_SERVE_CONFIG"],
@@ -111,10 +112,10 @@ if [[ "${ENABLE_NSYS:-0}" == "1" ]]; then
   fi
   nsys profile $NSYS_ARGS --output "$NSYS_OUTPUT_DIR/vllm" \
     "$PYTHON_BIN" -m aiinfra_e2e.cli serve --config "$EFFECTIVE_SERVE_CONFIG" \
-    2>&1 | tee "$SERVE_LOG_PATH" &
+    > >(tee "$SERVE_LOG_PATH") 2>&1 &
 else
   "$PYTHON_BIN" -m aiinfra_e2e.cli serve --config "$EFFECTIVE_SERVE_CONFIG" \
-    2>&1 | tee "$SERVE_LOG_PATH" &
+    > >(tee "$SERVE_LOG_PATH") 2>&1 &
 fi
 SERVE_PID=$!
 

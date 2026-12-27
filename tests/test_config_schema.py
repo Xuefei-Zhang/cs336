@@ -43,3 +43,10 @@ def test_load_yaml_returns_validated_model(tmp_path: Path) -> None:
     assert config.train_ratio == 0.9
     assert config.val_ratio == 0.05
     assert config.split_key_fields == ["instruction", "output"]
+
+
+def test_load_yaml_rejects_top_level_sequence_as_invalid_content(tmp_path: Path) -> None:
+    config_path = tmp_path / "data.yaml"
+    config_path.write_text("- a\n- b\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="must contain a YAML mapping"):
+        load_yaml(config_path, DataConfig)

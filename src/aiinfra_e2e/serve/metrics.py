@@ -54,10 +54,9 @@ class ServeMetrics:
         except ImportError:
             return
 
-        if not torch.cuda.is_available():
-            return
-
         try:
-            self.gpu_memory_bytes.set(float(torch.cuda.memory_allocated()))
-        except Exception:
+            if torch.cuda.is_available():
+                self.gpu_memory_bytes.set(float(torch.cuda.memory_allocated()))
+        except (RuntimeError, OSError):
+            # Metrics are best-effort when the runtime or device is unavailable.
             return

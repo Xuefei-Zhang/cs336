@@ -79,7 +79,7 @@ def test_scrape_metrics_writes_prometheus_text(tmp_path: Path) -> None:
     expected_text = "# HELP wrapper_gpu_memory_bytes demo\nwrapper_gpu_memory_bytes 0.0\n"
 
     class _Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             if self.path != "/metrics":
                 self.send_response(404)
                 self.end_headers()
@@ -111,3 +111,116 @@ def test_scrape_metrics_writes_prometheus_text(tmp_path: Path) -> None:
 
     assert body == expected_text
     assert output_path.read_text(encoding="utf-8") == expected_text
+
+
+def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tmp_path):
+    """Exercise Bash, file writes and signal handling with no GPU or network service."""
+    import shutil
+    import subprocess
+    import sys
+    from textwrap import dedent
+
+    root = Path(__file__).resolve().parents[1]
+    script = root / "scripts/serve_trace_gpu23.sh"
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    # Explicit PATH excludes all GPU tools, including a host's nvidia-smi.
+    for name in ("cat", "dirname", "mkdir", "mktemp", "rm", "tee"):
+        (tools / name).symlink_to(shutil.which(name))
+    source = tmp_path / "serve.yaml"
+    source.write_text(
+        "model_id: test-only\nhost: 127.0.0.1\nstartup_timeout_seconds: 5\n", encoding="utf-8"
+    )
+    output = tmp_path / "trace"
+    python = tools / "trace-python"
+    python.write_text(
+        f"#!{sys.executable}\n"
+        + dedent(
+            """
+            from io import BytesIO
+            import os
+            from pathlib import Path
+            import signal
+            import sys
+            from types import SimpleNamespace
+
+            from aiinfra_e2e.serve import trace_run, vllm_server
+
+            output = Path(os.environ["TRACE_RUN_DIR"])
+            if sys.argv[1] == "-":
+                def fixture_response(url, timeout):
+                    body = BytesIO(b"fixture")
+                    body.status = 200
+                    return body
+
+                def fixture_request(base_url, path, **kwargs):
+                    if not (output / "started").exists():
+                        raise ConnectionError("test wrapper starting")
+                    return {"path": path}
+
+                trace_run._open_url = fixture_response
+                trace_run.openai_request = fixture_request
+                exec(sys.stdin.read())
+            elif sys.argv[3] == "serve":
+                signal.alarm(10)
+                server = SimpleNamespace(
+                    start=lambda: (output / "started").touch(),
+                    stop=lambda: (output / "stopped").touch(),
+                    metrics=SimpleNamespace(update_gpu_memory=lambda: None),
+                )
+                vllm_server.ManagedVLLMServer = lambda config: server
+                before = signal.getsignal(signal.SIGTERM)
+                print("fixture wrapper", flush=True)
+                vllm_server.run_vllm_server_from_config(None)
+                assert signal.getsignal(signal.SIGTERM) == before
+                (output / "restored").touch()
+            else:
+                assert sys.argv[3:5] == ["env", "report"]
+            """
+        ),
+        encoding="utf-8",
+    )
+    python.chmod(0o755)
+    completed = subprocess.run(
+        [
+            "/usr/bin/env",
+            "-i",
+            f"PATH={tools}",
+            f"PYTHON_BIN={python}",
+            f"PYTHONPATH={root / 'src'}",
+            "PYTHONDONTWRITEBYTECODE=1",
+            f"HOME={tmp_path}",
+            f"TMPDIR={tmp_path}",
+            f"SOURCE_SERVE_CONFIG={source}",
+            f"HF_HOME={tmp_path / 'hf'}",
+            f"HF_HUB_CACHE={tmp_path / 'hub'}",
+            f"HF_DATASETS_CACHE={tmp_path / 'datasets'}",
+            f"TRANSFORMERS_CACHE={tmp_path / 'transformers'}",
+            f"TRACE_ROOT_BASE={tmp_path}",
+            f"TRACE_RUN_DIR={output}",
+            "TRACE_RUN_NAME=fixture",
+            "HF_TOKEN=synthetic-credential",
+            "SERVE_PROMPT=fixture-private-text",
+            "/bin/bash",
+            str(script),
+        ],
+        cwd=tmp_path,
+        env={},
+        text=True,
+        capture_output=True,
+        check=False,  # Include the wrapper stderr in the assertion below.
+        timeout=16,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert (output / "stopped").exists()
+    assert (output / "restored").exists()
+    assert (output / "serve.log").read_text().strip() == "fixture wrapper"
+    assert json.loads((output / "health.json").read_text())["status"] == 200
+    assert json.loads((output / "models.json").read_text())["path"] == "/v1/models"
+    assert json.loads((output / "smoke_chat.json").read_text())["path"] == "/v1/chat/completions"
+    assert (output / "metrics.prom").read_text() == "fixture"
+    snapshot = (output / "env.txt").read_text()
+    assert "CUDA_VISIBLE_DEVICES=2,3" in snapshot
+    assert "synthetic-credential" not in snapshot
+    assert "fixture-private-text" not in snapshot
+    assert not list(tmp_path.glob("aiinfra-e2e-serve-trace.*"))

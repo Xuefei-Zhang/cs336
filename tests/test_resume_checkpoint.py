@@ -1,17 +1,18 @@
-import json
 import builtins
 import importlib
 import importlib.util
-from pathlib import Path
+import json
 import sys
 import types
+from pathlib import Path
+from typing import ClassVar
 
-from datasets import Dataset
 import torch
+from datasets import Dataset
 
 from aiinfra_e2e.config import DataConfig, ObsConfig, TrainConfig
-from aiinfra_e2e.train.checkpointing import latest_checkpoint, should_resume
 from aiinfra_e2e.train import sft as sft_module
+from aiinfra_e2e.train.checkpointing import latest_checkpoint, should_resume
 from aiinfra_e2e.train.sft import run_sft
 
 
@@ -85,11 +86,12 @@ def test_load_trl_sft_objects_supports_public_imports(monkeypatch) -> None:
     assert spec is not None
 
     compat_module = importlib.import_module("aiinfra_e2e.train.trl_compat")
+    monkeypatch.setattr(compat_module, "_cached_objects", None)
     fake_trl = types.ModuleType("trl")
     fake_sft_trainer = type("FakePublicSFTTrainer", (), {})
     fake_sft_config = type("FakePublicSFTConfig", (), {})
-    setattr(fake_trl, "SFTTrainer", fake_sft_trainer)
-    setattr(fake_trl, "SFTConfig", fake_sft_config)
+    fake_trl.SFTTrainer = fake_sft_trainer
+    fake_trl.SFTConfig = fake_sft_config
 
     monkeypatch.setitem(sys.modules, "trl", fake_trl)
 
@@ -101,6 +103,7 @@ def test_load_trl_sft_objects_supports_public_imports(monkeypatch) -> None:
 
 def test_load_trl_sft_objects_rejects_private_trl_fallbacks(monkeypatch) -> None:
     compat_module = importlib.import_module("aiinfra_e2e.train.trl_compat")
+    monkeypatch.setattr(compat_module, "_cached_objects", None)
     fake_trl = types.ModuleType("trl")
     original_import = builtins.__import__
 
@@ -203,10 +206,10 @@ class _FakeTrainResult:
 
 class _FakeTrainer:
     attempts = 0
-    batch_sizes: list[int] = []
-    max_lengths: list[int | None] = []
-    resume_args: list[str | bool | None] = []
-    saved_model_dirs: list[str] = []
+    batch_sizes: ClassVar[list[int]] = []
+    max_lengths: ClassVar[list[int | None]] = []
+    resume_args: ClassVar[list[str | bool | None]] = []
+    saved_model_dirs: ClassVar[list[str]] = []
 
     def __init__(self, *, args, **kwargs) -> None:
         type(self).batch_sizes.append(args.per_device_train_batch_size)

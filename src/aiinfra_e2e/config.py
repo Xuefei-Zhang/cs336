@@ -139,7 +139,8 @@ def load_yaml(path: str | Path, model_cls: type[ModelT]) -> ModelT:
         payload = {}
 
     if not isinstance(payload, dict):
-        raise ValueError(
+        # The path argument is valid. The CLI treats malformed file contents as ValueError.
+        raise ValueError(  # noqa: TRY004
             f"Config file {config_path} must contain a YAML mapping at the top level, got {type(payload).__name__}."
         )
 

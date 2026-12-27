@@ -26,7 +26,7 @@ def disable_torchvision_if_broken() -> bool:
 
     try:
         importlib.import_module("torchvision")
-    except Exception as exc:
+    except (ImportError, OSError, RuntimeError, AttributeError) as exc:
         for module_name in tuple(sys.modules):
             if module_name == "torchvision" or module_name.startswith("torchvision."):
                 sys.modules.pop(module_name, None)

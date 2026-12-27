@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from mlflow.tracking import MlflowClient
+
 from aiinfra_e2e.config import LoadTestConfig, load_yaml
 from aiinfra_e2e.loadtest import (
     build_chat_completions_payload,
@@ -71,39 +73,6 @@ def test_report_paths_live_under_run_dir_and_are_logged_to_mlflow(
         }
     )
     artifacts = resolve_loadtest_artifacts(config)
-    calls: list[tuple[str, object]] = []
-
-    def _set_tracking_uri(uri: str) -> None:
-        calls.append(("tracking_uri", uri))
-
-    def _set_experiment(name: str) -> str:
-        calls.append(("experiment", name))
-        return name
-
-    class _Run:
-        def __enter__(self):
-            calls.append(("start_run", artifacts.run_id))
-            return self
-
-        def __exit__(self, exc_type, exc, tb) -> None:
-            return None
-
-    def _start_run(*, run_name: str):
-        calls.append(("run_name", run_name))
-        return _Run()
-
-    def _log_params(params: dict[str, str]) -> None:
-        calls.append(("params", params))
-
-    def _log_artifact(path: str) -> None:
-        calls.append(("artifact", path))
-
-    monkeypatch.setattr("aiinfra_e2e.loadtest.mlflow.set_tracking_uri", _set_tracking_uri)
-    monkeypatch.setattr("aiinfra_e2e.loadtest.mlflow.set_experiment", _set_experiment)
-    monkeypatch.setattr("aiinfra_e2e.loadtest.mlflow.start_run", _start_run)
-    monkeypatch.setattr("aiinfra_e2e.loadtest.mlflow.log_params", _log_params)
-    monkeypatch.setattr("aiinfra_e2e.loadtest.mlflow.log_artifact", _log_artifact)
-
     _ = artifacts.run_dir.mkdir(parents=True, exist_ok=True)
     _ = artifacts.html_report_path.write_text("<html></html>\n", encoding="utf-8")
     summary = {
@@ -124,23 +93,23 @@ def test_report_paths_live_under_run_dir_and_are_logged_to_mlflow(
     assert artifacts.json_report_path == artifacts.run_dir / "locust_report.json"
     assert artifacts.html_report_path.exists()
     assert artifacts.json_report_path.exists()
-    assert calls == [
-        ("tracking_uri", str(tmp_path / "mlruns")),
-        ("experiment", "loadtest"),
-        ("run_name", "loadtest-demo"),
-        ("start_run", "loadtest-demo"),
-        (
-            "params",
-            {
-                "endpoint": "/v1/chat/completions",
-                "html_report": str(artifacts.html_report_path),
-                "json_report": str(artifacts.json_report_path),
-                "target_host": config.serve.base_url,
-                "users": str(config.users),
-                "spawn_rate": str(config.spawn_rate),
-                "run_time": config.run_time,
-            },
-        ),
-        ("artifact", str(artifacts.html_report_path)),
-        ("artifact", str(artifacts.json_report_path)),
-    ]
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
+    client = MlflowClient(tracking_uri=config.obs.tracking_uri)
+    experiment = client.get_experiment_by_name("loadtest")
+    assert experiment is not None
+    (run,) = client.search_runs(experiment_ids=[experiment.experiment_id])
+    assert run.info.run_name == artifacts.run_id
+    assert run.info.status == "FINISHED"
+    assert run.data.params == {
+        "endpoint": "/v1/chat/completions",
+        "html_report": str(artifacts.html_report_path),
+        "json_report": str(artifacts.json_report_path),
+        "target_host": config.serve.base_url,
+        "users": str(config.users),
+        "spawn_rate": str(config.spawn_rate),
+        "run_time": config.run_time,
+    }
+    assert {entry.path for entry in client.list_artifacts(run.info.run_id)} == {
+        "locust_report.html",
+        "locust_report.json",
+    }

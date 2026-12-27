@@ -60,8 +60,26 @@ def write_text_artifact(path: str | Path, content: str) -> None:
 
 
 def write_env_snapshot(path: str | Path, env: dict[str, str] | None = None) -> None:
-    environment = dict(os.environ if env is None else env)
-    lines = [f"{key}={environment[key]}" for key in sorted(environment)]
+    """Capture runtime settings without copying credentials or the user prompt."""
+
+    environment = os.environ if env is None else env
+    keys = (
+        "CUDA_DEVICE_ORDER",
+        "CUDA_VISIBLE_DEVICES",
+        "EFFECTIVE_SERVE_CONFIG",
+        "ENABLE_NSYS",
+        "HF_DATASETS_CACHE",
+        "HF_HOME",
+        "HF_HUB_CACHE",
+        "HF_HUB_OFFLINE",
+        "OMP_NUM_THREADS",
+        "SERVE_MAX_TOKENS",
+        "SOURCE_SERVE_CONFIG",
+        "TRACE_RUN_DIR",
+        "TRANSFORMERS_CACHE",
+        "VIRTUAL_ENV",
+    )
+    lines = [f"{key}={environment[key]}" for key in keys if key in environment]
     write_text_artifact(path, "\n".join(lines) + "\n")
 
 
@@ -85,7 +103,9 @@ def render_effective_serve_config(
         selected_port = _pick_free_local_port(set())
 
     selected_metrics_port = config.metrics_port
-    if selected_metrics_port == selected_port or _port_is_in_use(config.metrics_host, config.metrics_port):
+    if selected_metrics_port == selected_port or _port_is_in_use(
+        config.metrics_host, config.metrics_port
+    ):
         selected_metrics_port = _pick_free_local_port({selected_port})
 
     payload["port"] = selected_port
@@ -149,8 +169,8 @@ def probe_health(url: str, output_path: str | Path, timeout: float = 5.0) -> dic
     except HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
         status = int(exc.code)
-    except URLError as exc:
-        body = str(exc.reason)
+    except (TimeoutError, URLError) as exc:
+        body = str(exc.reason if isinstance(exc, URLError) else exc)
         status = 0
 
     payload = {"url": url, "status": status, "body": body}

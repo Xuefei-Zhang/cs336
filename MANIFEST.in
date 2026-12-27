@@ -1,0 +1,4 @@
+include Makefile WIKI.md new_cmd.md sitecustomize.py
+recursive-include configs *.yaml
+recursive-include scripts *.py *.sh
+recursive-include docker Dockerfile *.json *.sh *.yaml *.yml

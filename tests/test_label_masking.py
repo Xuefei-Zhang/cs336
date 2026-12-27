@@ -112,3 +112,22 @@ def test_preprocess_record_honors_custom_prompt_response_and_text_fields() -> No
     )
     assert record["messages"][1]["content"] == "Translate to English\n\nInput:\n早上好"
     assert record["labels"][-2:] == tokenizer("good morning", add_special_tokens=False)["input_ids"]
+
+
+def test_prefix_mask_uses_token_count_when_template_would_return_batch_encoding():
+    class MappingTokenizer(FakeTokenizer):
+        def apply_chat_template(self, messages, *, tokenize=False, add_generation_prompt=False):
+            result = super().apply_chat_template(
+                messages, tokenize=tokenize, add_generation_prompt=add_generation_prompt
+            )
+            if tokenize:
+                return {"input_ids": result, "attention_mask": [1] * len(result)}
+            return result
+
+    tokenizer = MappingTokenizer()
+    record = preprocess_record(
+        {"instruction": "A long user prompt with many tokens", "output": "brief answer"},
+        tokenizer=tokenizer,
+    )
+    answer_ids = tokenizer("<assistant> brief answer")["input_ids"]
+    assert record["labels"] == [-100] * (len(record["input_ids"]) - len(answer_ids)) + answer_ids

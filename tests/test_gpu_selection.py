@@ -11,7 +11,7 @@ class _GpuSelector(Protocol):
 
 def _load_gpu_selector() -> _GpuSelector:
     module = importlib.import_module("aiinfra_e2e.gpu")
-    return cast(_GpuSelector, getattr(module, "select_cuda_visible_devices"))
+    return cast(_GpuSelector, module.select_cuda_visible_devices)
 
 
 def test_select_cuda_visible_devices_keeps_existing_value(monkeypatch: pytest.MonkeyPatch) -> None:

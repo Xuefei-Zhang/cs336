@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import platform
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, ClassVar, cast
 
@@ -74,7 +74,7 @@ def _collect_env_info() -> dict[str, object]:
     """Collect a minimal runtime environment snapshot."""
 
     env_info: dict[str, object] = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "torch_version": None,

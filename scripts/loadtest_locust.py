@@ -86,21 +86,23 @@ class OpenAIChatUser(HttpUser):
 
     @task
     def chat_completion(self) -> None:
-        response = self.client.post(
+        with self.client.post(
             "/v1/chat/completions",
             json=_build_payload(self.environment),
             name="POST /v1/chat/completions",
-        )
-        if response.status_code >= 400:
-            response.failure(f"HTTP {response.status_code}: {response.text}")
-            return
-        try:
-            payload = response.json()
-        except json.JSONDecodeError:
-            response.failure("Response was not valid JSON")
-            return
-        if not payload.get("choices"):
-            response.failure("Response did not include choices")
+            catch_response=True,
+        ) as response:
+            if response.status_code >= 400:
+                response.failure(f"HTTP {response.status_code}: {response.text}")
+                return
+            try:
+                payload = response.json()
+            except ValueError:
+                response.failure("Response was not valid JSON")
+                return
+            choices = payload.get("choices") if isinstance(payload, dict) else None
+            if not isinstance(choices, list) or not choices:
+                response.failure("Response did not include choices")
 
 
 @events.quitting.add_listener

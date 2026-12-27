@@ -14,23 +14,26 @@ authors = [
 dependencies = [
   "torch",
   "transformers",
+  "tokenizers",
   "datasets",
   "accelerate",
-  "peft",
-  "trl",
-  "bitsandbytes",
-  "mlflow",
+  "peft>=0.19.1",
+  "trl>=0.24",
+  "mlflow-skinny",
+  "sqlalchemy>=2",
+  "alembic",
   "prometheus-client",
   "fastapi",
   "uvicorn",
-  "vllm",
-  "locust",
   "typer",
   "ruff",
   "pytest",
   "pyyaml",
-  "pydantic",
+  "pydantic>=2",
 ]
+
+[project.optional-dependencies]
+gpu = ["bitsandbytes", "vllm", "locust", "mlflow"]
 
 [project.scripts]
 aiinfra-e2e = "aiinfra_e2e.cli:main"

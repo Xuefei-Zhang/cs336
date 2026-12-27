@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from peft import LoraConfig, TaskType
 import torch
+from peft import LoraConfig, TaskType
 from transformers import BitsAndBytesConfig
 
 from aiinfra_e2e.config import TrainConfig

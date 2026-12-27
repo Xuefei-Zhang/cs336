@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,13 +51,15 @@ def _log_mlflow_report(
     sample_count: int,
     passed: int,
     failed: int,
+    generation_info: Mapping[str, str],
 ) -> None:
     with start_mlflow_run(
         tracking_uri=tracking_uri,
         experiment_name=experiment_name,
         run_name=run_id,
     ):
-        _ = mlflow.log_params({"sample_count": str(sample_count)})
+        params = {f"generator.{key}": value for key, value in generation_info.items()}
+        mlflow.log_params({"sample_count": str(sample_count), **params})
         _ = mlflow.log_metrics({"golden_passed": passed, "golden_failed": failed})
         mlflow.log_artifact(str(report_path))
 
@@ -68,6 +70,7 @@ def run_offline_eval(
     obs_tracking_uri: str,
     obs_experiment_name: str,
     generator: Generator,
+    generation_info: Mapping[str, str] | None = None,
 ) -> OfflineEvalResult:
     """Generate offline samples, score them with simple heuristics, and log a report."""
 
@@ -109,6 +112,8 @@ def run_offline_eval(
         },
         "golden_results": [result.to_dict() for result in golden_results],
     }
+    if generation_info:
+        report_payload["generator"] = dict(generation_info)
     report_path = run_dir / "eval_report.json"
     _ = report_path.write_text(
         json.dumps(report_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -122,6 +127,7 @@ def run_offline_eval(
         sample_count=len(golden_results),
         passed=passed,
         failed=failed,
+        generation_info=generation_info or {},
     )
 
     return OfflineEvalResult(

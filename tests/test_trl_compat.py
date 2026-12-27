@@ -10,7 +10,7 @@ def test_disable_torchvision_if_broken_patches_transformers_checks(
 ) -> None:
     trl_compat = importlib.import_module("aiinfra_e2e.train.trl_compat")
     import transformers.utils
-    import transformers.utils.import_utils as import_utils
+    from transformers.utils import import_utils
 
     original_import_module = importlib.import_module
     original_utils_check = transformers.utils.is_torchvision_available

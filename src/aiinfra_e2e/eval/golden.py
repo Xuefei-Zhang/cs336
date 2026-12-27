@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ def repetition_ratio(text: str) -> float:
     tokens = [token for token in text.lower().split() if token]
     if len(tokens) < 2:
         return 0.0
-    repeated = sum(1 for left, right in zip(tokens, tokens[1:], strict=False) if left == right)
+    repeated = sum(1 for left, right in pairwise(tokens) if left == right)
     return repeated / (len(tokens) - 1)
 
 

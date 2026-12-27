@@ -11,11 +11,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from datasets import Dataset
 import huggingface_hub.constants as hf_constants
 import mlflow
 import torch
 import transformers.utils.hub as transformers_hub
+from datasets import Dataset
 
 from aiinfra_e2e.config import DataConfig, ObsConfig, TrainConfig, load_yaml
 from aiinfra_e2e.data.hf_sync import load_hf_dataset
@@ -80,7 +80,9 @@ def _is_cpu_smoke_mode() -> bool:
 
 
 def _resolve_model_id(train_config: TrainConfig) -> str:
-    if _is_cpu_smoke_mode():
+    # The self-contained demo supplies its own tiny model directory. Keep the
+    # historical Hub fallback for ordinary CPU invocations with a remote model ID.
+    if _is_cpu_smoke_mode() and not Path(train_config.model_id).is_dir():
         return CPU_SMOKE_MODEL_ID
     return train_config.model_id
 
@@ -253,6 +255,8 @@ def _prepare_train_split(
         key_fields=data_config.split_key_fields,
     )
     train_split = split_result["train"]["dataset"]
+    if len(train_split) == 0:
+        raise ValueError("Training split is empty. Check the dataset and train_ratio.")
     original_columns = list(train_split.column_names)
 
     processed = train_split.map(
@@ -302,7 +306,7 @@ def _load_model(
     if quantization_config is not None:
         model_kwargs["quantization_config"] = quantization_config
         model_kwargs["device_map"] = {"": runtime.local_process_index}
-    elif torch.cuda.is_available():
+    elif not _is_cpu_smoke_mode():
         model_kwargs["torch_dtype"] = (
             torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
         )
@@ -328,7 +332,7 @@ def _build_training_args(
     train_config: TrainConfig, run_dir: Path, *, dataset_text_field: str
 ) -> Any:
     _, sft_config_cls = _load_trl_objects()
-    use_cpu = not torch.cuda.is_available()
+    use_cpu = _is_cpu_smoke_mode()
     return sft_config_cls(
         output_dir=str(run_dir),
         run_name=_resolve_run_id(train_config),
@@ -348,7 +352,7 @@ def _build_training_args(
         packing=False,
         use_cpu=use_cpu,
         fp16=False,
-        bf16=(torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+        bf16=(not use_cpu and torch.cuda.is_bf16_supported()),
         gradient_checkpointing=train_config.gradient_checkpointing,
         ddp_find_unused_parameters=False if get_accelerate_runtime().num_processes > 1 else None,
     )

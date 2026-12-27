@@ -14,9 +14,9 @@ def _data_api() -> tuple[Any, Any, Any]:
     split_module = importlib.import_module("aiinfra_e2e.data.split")
     hf_sync_module = importlib.import_module("aiinfra_e2e.data.hf_sync")
     return (
-        getattr(split_module, "deterministic_split"),
-        getattr(hf_sync_module, "load_hf_dataset"),
-        getattr(split_module, "write_data_manifest"),
+        split_module.deterministic_split,
+        hf_sync_module.load_hf_dataset,
+        split_module.write_data_manifest,
     )
 
 

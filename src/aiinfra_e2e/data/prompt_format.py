@@ -26,7 +26,7 @@ def has_configured_chat_template(tokenizer: Any | None) -> bool:
         return False
     if not hasattr(tokenizer, "chat_template"):
         return True
-    return bool(getattr(tokenizer, "chat_template"))
+    return bool(tokenizer.chat_template)
 
 
 def _build_user_content(instruction: str, input_text: str | None = None) -> str:

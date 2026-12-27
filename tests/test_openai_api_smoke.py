@@ -1,13 +1,13 @@
-import json
 import importlib
+import json
 import os
 import socket
 import subprocess
 import sys
 import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, cast
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -478,3 +478,13 @@ def test_openai_request_uses_normalized_base_url_for_wildcard_bind_host(
 
     assert config.base_url == f"http://127.0.0.1:{port}"
     assert response == {"data": [{"id": "smoke-model"}]}
+
+
+def test_unexpected_json_array_is_a_retryable_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import BytesIO
+
+    from aiinfra_e2e.serve import vllm_server
+
+    monkeypatch.setattr(vllm_server.request, "urlopen", lambda *a, **kw: BytesIO(b"[]"))
+    with pytest.raises(ValueError, match="Expected JSON object"):
+        vllm_server.openai_request("https://fixture.invalid", "/v1/models")

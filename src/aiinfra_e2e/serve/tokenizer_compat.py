@@ -16,8 +16,6 @@ def ensure_all_special_tokens_extended() -> None:
     def _all_special_tokens_extended(self: Any) -> list[str]:
         return list(cast(Any, self).all_special_tokens)
 
-    setattr(
-        PreTrainedTokenizerBase,
-        "all_special_tokens_extended",
-        property(cast(Callable[[Any], list[str]], _all_special_tokens_extended)),
+    cast(Any, PreTrainedTokenizerBase).all_special_tokens_extended = property(
+        cast(Callable[[Any], list[str]], _all_special_tokens_extended)
     )

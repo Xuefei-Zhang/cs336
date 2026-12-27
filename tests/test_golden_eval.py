@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-import mlflow
+from mlflow.tracking import MlflowClient
 
 from aiinfra_e2e.config import EvalConfig, GoldenPromptConfig, load_yaml
 from aiinfra_e2e.eval.golden import validate_golden_case
@@ -25,10 +25,10 @@ def test_validate_golden_case_reports_failed_constraints() -> None:
     assert result.metrics["char_length"] == len("cache cache cache")
 
 
-def test_run_offline_eval_writes_report_and_logs_mlflow_artifact(tmp_path: Path) -> None:
+def test_run_offline_eval_writes_report_and_logs_mlflow_artifact(
+    tmp_path: Path, monkeypatch
+) -> None:
     tracking_dir = tmp_path / "mlruns"
-    mlflow.set_tracking_uri(str(tracking_dir))
-    _ = mlflow.set_experiment("offline-eval-test")
 
     run_dir = tmp_path / "artifacts" / "runs" / "offline-eval-smoke"
 
@@ -61,6 +61,7 @@ def test_run_offline_eval_writes_report_and_logs_mlflow_artifact(tmp_path: Path)
         obs_tracking_uri=str(tracking_dir),
         obs_experiment_name="offline-eval-test",
         generator=generate,
+        generation_info={"kind": "unit-test"},
     )
 
     report_path = run_dir / "eval_report.json"
@@ -71,6 +72,7 @@ def test_run_offline_eval_writes_report_and_logs_mlflow_artifact(tmp_path: Path)
     payload = json.loads(report_path.read_text(encoding="utf-8"))
     assert payload["run_id"] == "offline-eval-smoke"
     assert payload["sample_count"] == 2
+    assert payload["generator"] == {"kind": "unit-test"}
     assert payload["metrics"]["char_length"]["min"] > 0
     assert payload["metrics"]["char_length"]["max"] >= payload["metrics"]["char_length"]["mean"]
     assert payload["golden_summary"]["total"] == 2
@@ -78,13 +80,18 @@ def test_run_offline_eval_writes_report_and_logs_mlflow_artifact(tmp_path: Path)
     assert payload["golden_summary"]["failed"] == 1
     assert payload["golden_results"][1]["failed_constraints"] == ["max_repetition_ratio"]
 
-    experiment = mlflow.get_experiment_by_name("offline-eval-test")
+    monkeypatch.setenv("MLFLOW_ALLOW_FILE_STORE", "true")
+    client = MlflowClient(tracking_uri=str(tracking_dir))
+    experiment = client.get_experiment_by_name("offline-eval-test")
     assert experiment is not None
-    runs = mlflow.search_runs(experiment_ids=[experiment.experiment_id], output_format="list")
+    runs = client.search_runs(experiment_ids=[experiment.experiment_id])
     assert len(runs) == 1
+    assert runs[0].data.params["generator.kind"] == "unit-test"
 
     run_id = runs[0].to_dictionary()["info"]["run_id"]
-    artifact_dir = tracking_dir / experiment.experiment_id / run_id / "artifacts" / "eval_report.json"
+    artifact_dir = (
+        tracking_dir / experiment.experiment_id / run_id / "artifacts" / "eval_report.json"
+    )
     assert artifact_dir.exists()
 
 
