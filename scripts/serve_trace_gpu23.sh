@@ -88,12 +88,19 @@ printf '==> Starting GPU polling\n'
 if command -v nvidia-smi >/dev/null 2>&1; then
   (
     printf 'timestamp,index,name,utilization.gpu,memory.used,memory.total,power.draw\n'
+    # A failing driver can print diagnostics (or partial rows) to stdout.
+    value='[[:space:]]*([0-9]+([.][0-9]+)?|\[N/A\]|\[Not Supported\])[[:space:]]*'
+    row="^[[:space:]]*[0-9]+,[^,]+(,$value){4}$"
     while true; do
       timestamp=$(date '+%F %T')
-      nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,power.draw --format=csv,noheader,nounits \
-        | while IFS= read -r line; do
-            printf '%s,%s\n' "$timestamp" "$line"
-          done
+      if ! samples=$(nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,power.draw \
+          --format=csv,noheader,nounits); then
+        break
+      fi
+      while IFS= read -r line; do
+        [[ $line =~ $row ]] || continue
+        printf '%s,%s\n' "$timestamp" "$line"
+      done <<< "$samples"
       sleep 1
     done
   ) > "$GPU_LOG_PATH" &

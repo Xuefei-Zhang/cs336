@@ -22,13 +22,14 @@ def _config(tmp_path: Path) -> LoadTestConfig:
     )
 
 
+@pytest.mark.parametrize("same_filename", [False, True])
 def test_loadtest_logs_the_effective_command_and_both_override_paths(
-    tmp_path, monkeypatch, read_mlflow_run
+    tmp_path, monkeypatch, read_mlflow_run, same_filename
 ):
     config = _config(tmp_path)
     locustfile = ROOT / "scripts/loadtest_locust.py"
-    html = tmp_path / "reports A" / "run.html"
-    summary = tmp_path / "reports B" / "run.json"
+    html = tmp_path / "reports A" / ("report" if same_filename else "run.html")
+    summary = tmp_path / "reports B" / ("report" if same_filename else "run.json")
     overrides = {
         "LOADTEST_HOST": "http://example.invalid:8080",
         "LOADTEST_USERS": "5",
@@ -95,7 +96,14 @@ def test_loadtest_logs_the_effective_command_and_both_override_paths(
     assert run.data.params["users"] == "5"
     assert run.data.params["spawn_rate"] == "2.5"
     assert run.data.params["run_time"] == "3s"
-    assert {f.path for f in client.list_artifacts(run.info.run_id)} == {"run.html", "run.json"}
+    assert run.data.params["html_report"] == str(html)
+    assert run.data.params["json_report"] == str(summary)
+    for kind, source in (("html", html), ("json", summary)):
+        directory = kind if same_filename else None
+        expected = f"{kind}/{source.name}" if same_filename else source.name
+        assert expected in {f.path for f in client.list_artifacts(run.info.run_id, path=directory)}
+        saved = client.download_artifacts(run.info.run_id, expected)
+        assert Path(saved).read_bytes() == source.read_bytes()
 
 
 def test_gpu_launcher_uses_config_and_propagates_locust_failure(tmp_path, monkeypatch):
@@ -238,17 +246,17 @@ def test_reports_survive_a_tracking_error(tmp_path, monkeypatch):
     assert (directory / "locust_report.json").read_text() == '{"requests": 2}'
 
 
-def test_reject_colliding_artifact_filenames(tmp_path, monkeypatch):
+def test_reject_colliding_artifact_paths(tmp_path, monkeypatch):
     def should_not_start(*args, **kwargs):
         pytest.fail("invalid report destinations must fail before a load test")
 
     monkeypatch.setattr("aiinfra_e2e.loadtest.subprocess", SimpleNamespace(run=should_not_start))
-    with pytest.raises(ValueError, match="distinct filenames"):
+    with pytest.raises(ValueError, match="distinct paths"):
         run_loadtest(
             _config(tmp_path),
             locustfile=ROOT / "scripts/loadtest_locust.py",
             overrides={
                 "LOADTEST_HTML_REPORT": str(tmp_path / "report"),
-                "LOADTEST_JSON_REPORT": str(tmp_path / "json/report"),
+                "LOADTEST_JSON_REPORT": str(tmp_path / "report"),
             },
         )

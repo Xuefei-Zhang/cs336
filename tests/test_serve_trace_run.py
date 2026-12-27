@@ -115,7 +115,9 @@ def test_scrape_metrics_writes_prometheus_text(tmp_path: Path) -> None:
     assert output_path.read_text(encoding="utf-8") == expected_text
 
 
-@pytest.mark.parametrize("poll", ["missing", "failed", "recorded"])
+@pytest.mark.parametrize(
+    "poll", ["missing", "failed", "diagnostic", "partial", "malformed", "recorded"]
+)
 def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tmp_path, poll):
     """Exercise Bash, file writes and signal handling with no GPU or network service."""
     import shutil
@@ -134,9 +136,19 @@ def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tm
         for name in ("date", "sleep"):
             (tools / name).symlink_to(shutil.which(name))
         fake = tools / "nvidia-smi"
-        sample = (
-            "echo '0,Fixture,20,24,8000,30'" if poll == "recorded" else "echo broken >&2; exit 1"
-        )
+        sample = {
+            "recorded": (
+                "echo '0,Fixture,20,24,8000,30'; "
+                "echo '1, Fixture 2, [N/A], 124, 12345, 95.36'"
+            ),
+            "failed": "echo broken >&2; exit 1",
+            "diagnostic": "echo 'No devices were found'; exit 1",
+            "partial": "echo '0,Fixture,20,24,8000,30'; exit 1",
+            "malformed": (
+                "echo 'No devices were found'; echo '0,Only two columns'; "
+                "echo '3,Fixture,broken,24,8000,20'"
+            ),
+        }[poll]
         fake.write_text(f"#!/bin/sh\n{sample}\n")
         fake.chmod(0o755)
     source = tmp_path / "serve.yaml"
@@ -242,6 +254,7 @@ def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tm
         assert "gpu_polling=recorded" in summary
         assert f"gpu_log={gpu_log}" in summary
         assert "0,Fixture,20,24,8000,30" in gpu_log.read_text()
+        assert "1, Fixture 2, [N/A], 124, 12345, 95.36" in gpu_log.read_text()
     else:
         assert "gpu_log=" not in summary
         if poll == "missing":
@@ -249,4 +262,4 @@ def test_trace_shell_exports_artifact_paths_redacts_env_and_reaps_its_wrapper(tm
             assert not gpu_log.exists()
         else:
             assert "gpu_polling=no samples" in summary
-            assert "broken" not in gpu_log.read_text()
+            assert len(gpu_log.read_text().splitlines()) == 1

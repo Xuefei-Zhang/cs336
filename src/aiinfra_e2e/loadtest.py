@@ -78,9 +78,11 @@ def log_loadtest_reports(
                 "run_time": config.run_time,
             }
         )
-        for source in sources or (artifacts.html_report_path, artifacts.json_report_path):
+        reports = sources or (artifacts.html_report_path, artifacts.json_report_path)
+        same_name = reports[0].name == reports[1].name
+        for kind, source in zip(("html", "json"), reports, strict=True):
             if source.is_file():
-                mlflow.log_artifact(str(source))
+                mlflow.log_artifact(str(source), artifact_path=kind if same_name else None)
 
 
 def run_loadtest(
@@ -108,8 +110,8 @@ def run_loadtest(
         json_report_path=Path(options.get("LOADTEST_JSON_REPORT") or defaults.json_report_path),
     )
     reports = (artifacts.html_report_path, artifacts.json_report_path)
-    if reports[0].name == reports[1].name:
-        raise ValueError("HTML and JSON reports must have distinct filenames in MLflow")
+    if reports[0].resolve() == reports[1].resolve():
+        raise ValueError("HTML and JSON reports must have distinct paths")
     for report in reports:
         if report.is_dir():
             raise IsADirectoryError(report)
